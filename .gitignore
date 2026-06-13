@@ -11,4 +11,4 @@ coverage/
 prisma/generated/
 __generated__/
 backups/
- plans/
+plans/

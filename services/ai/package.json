@@ -1,0 +1,37 @@
+{
+  "name": "@samahub/ai-service",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start:dev": "nest start --watch",
+    "start:prod": "node dist/main",
+    "build": "nest build",
+    "check-types": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint src --max-warnings 2000",
+    "format": "prettier --write \"src/**/*.ts\""
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.7",
+    "@nestjs/core": "^11.1.7",
+    "@nestjs/config": "^4.0.2",
+    "@nestjs/platform-express": "^11.1.7",
+    "@nestjs/event-emitter": "^3.0.1",
+    "ioredis": "^5.6.1",
+    "openai": "^4.94.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^3.23.0",
+    "@samahub/shared": "*"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.10",
+    "@nestjs/schematics": "^11.0.9",
+    "@nestjs/testing": "^11.1.7",
+    "@types/node": "^24.9.1",
+    "@types/express": "^5.0.3",
+    "typescript": "^5.9.3",
+    "prettier": "^3.8.3",
+    "ts-node": "^10.9.2",
+    "tsconfig-paths": "^4.2.0"
+  }
+}

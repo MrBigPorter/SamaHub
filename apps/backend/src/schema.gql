@@ -1,0 +1,195 @@
+# ------------------------------------------------------
+# THIS FILE WAS AUTOMATICALLY GENERATED (DO NOT MODIFY)
+# ------------------------------------------------------
+
+type AuthPayload {
+  accessToken: String!
+  refreshToken: String!
+  user: UserProfile!
+}
+
+type BusinessChatResult {
+  conversationId: String!
+  type: String!
+}
+
+type Contact {
+  avatar: String
+  createdAt: DateTime!
+  id: String!
+  nickname: String!
+  status: Float!
+  userId: String!
+}
+
+type Conversation {
+  avatar: String
+  createdAt: DateTime!
+  id: String!
+  lastMessageAt: DateTime
+  lastMessagePreview: String
+  name: String
+  type: Float!
+  unreadCount: Int!
+  updatedAt: DateTime!
+}
+
+"""
+A date-time string at UTC, such as 2019-12-03T09:54:33Z, compliant with the date-time format.
+"""
+scalar DateTime
+
+type FileRecord {
+  cdnUrl: String
+  createdAt: DateTime!
+  id: String!
+  key: String!
+  mimeType: String!
+  module: String!
+  size: Int!
+}
+
+type FriendRequest {
+  createdAt: DateTime!
+  fromUserId: String!
+  handledAt: DateTime
+  id: String!
+  message: String
+  status: String!
+  toUserId: String!
+}
+
+type Group {
+  announcement: String
+  avatar: String
+  createdAt: DateTime!
+  id: String!
+  memberCount: Int!
+  name: String!
+  ownerId: String!
+  updatedAt: DateTime!
+}
+
+type GroupActionResult {
+  message: String
+  success: Boolean!
+}
+
+type GroupJoinRequest {
+  createdAt: DateTime!
+  groupId: String!
+  id: String!
+  reason: String
+  status: String!
+  userId: String!
+}
+
+type LiveKitTokenResponse {
+  roomName: String!
+  token: String!
+  url: String!
+}
+
+type Message {
+  clientTempId: String
+  content: String!
+  conversationId: String!
+  createdAt: DateTime!
+  deletedAt: DateTime
+  id: String!
+  meta: String
+  recalledAt: DateTime
+  senderId: String!
+  seqId: Int!
+  type: Int!
+}
+
+type MessagesResult {
+  hasMore: Boolean!
+  items: [Message!]!
+  nextCursor: String
+}
+
+type Mutation {
+  applyToGroup(groupId: String!, reason: String): GroupJoinRequest!
+  blockContact(contactId: String!): Boolean!
+  clearHistory(conversationId: String!): Boolean!
+  confirmUpload(key: String!, module: String!): FileRecord!
+  createDirectChat(userId: String!): Conversation!
+  createGroup(memberIds: [String!]!, name: String!): Group!
+  deleteMessage(messageId: String!): Message!
+  disbandGroup(groupId: String!): Boolean!
+  forwardMessage(messageId: String!, targetConversationId: String!): Message!
+  handleFriendRequest(accept: Boolean!, requestId: String!): FriendRequest!
+  handleJoinRequest(action: String!, requestId: String!): GroupActionResult!
+  inviteToGroup(groupId: String!, userIds: [String!]!): GroupActionResult!
+  joinBusinessChat(businessId: String!, type: String = "SUPPORT"): BusinessChatResult!
+  kickMember(groupId: String!, userId: String!): Boolean!
+  leaveGroup(groupId: String!): Boolean!
+  login(password: String!, phone: String!): AuthPayload!
+  logout(refreshToken: String!): Boolean!
+  markAsRead(conversationId: String!, lastReadSeqId: Float!): Boolean!
+  muteConversation(conversationId: String!, isMuted: Boolean!): Conversation!
+  muteMember(durationMinutes: Float!, groupId: String!, userId: String!): GroupActionResult!
+  recallMessage(messageId: String!): Message!
+  refreshToken(refreshToken: String!): TokenPayload!
+  register(nickname: String!, password: String!, phone: String!): AuthPayload!
+  registerPushToken(platform: String!, pushToken: String!): Boolean!
+  removeContact(contactId: String!): Boolean!
+  requestLiveKitToken(input: RequestLiveKitTokenInput!): LiveKitTokenResponse!
+  sendFriendRequest(message: String, userId: String!): FriendRequest!
+  sendMessage(clientTempId: String, content: String!, conversationId: String!, meta: String, type: Float!): Message!
+  setAdmin(groupId: String!, role: String!, userId: String!): Boolean!
+  transferOwner(groupId: String!, userId: String!): Boolean!
+  unblockContact(contactId: String!): Boolean!
+  unregisterPushToken(pushToken: String!): Boolean!
+  updateGroup(announcement: String, avatar: String, id: String!, isMuteAll: Boolean, joinNeedApproval: Boolean, name: String): Group!
+  updateProfile(avatar: String, nickname: String): UserProfile!
+}
+
+type PresignedUrlResponse {
+  cdnUrl: String
+  isPrivate: Boolean!
+  key: String!
+  url: String!
+}
+
+type Query {
+  contacts: [Contact!]!
+  conversation(id: String!): Conversation!
+  conversations(page: Float = 1, pageSize: Float = 200): [Conversation!]!
+  fileSize(key: String!, module: String! = "common"): Float!
+  friendRequests: [FriendRequest!]!
+  generatePresignedUrl(fileName: String!, mimeType: String!, module: String!): PresignedUrlResponse!
+  getDownloadUrl(key: String!, module: String! = "common"): String!
+  getJoinRequests(groupId: String!): [GroupJoinRequest!]!
+  group(id: String!): Group!
+  me: UserProfile!
+  messages(conversationId: String!, cursor: String, limit: Float = 50): MessagesResult!
+  searchGroups(q: String!): [Group!]!
+  searchUsers(q: String!): [UserProfile!]!
+  uploadToken(fileName: String!, mimeType: String!, module: String!): UploadTokenResponse!
+}
+
+input RequestLiveKitTokenInput {
+  roomName: String
+  sessionId: String!
+}
+
+type TokenPayload {
+  accessToken: String!
+  refreshToken: String!
+}
+
+type UploadTokenResponse {
+  key: String!
+  token: String!
+  url: String!
+}
+
+type UserProfile {
+  avatar: String
+  id: String!
+  nickname: String
+  phone: String!
+}

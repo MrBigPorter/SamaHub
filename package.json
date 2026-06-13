@@ -1,0 +1,30 @@
+{
+  "name": "samahub",
+  "private": true,
+  "scripts": {
+    "backend:dev": "npm run start:dev -w apps/backend",
+    "backend:build": "npm run build -w apps/backend",
+    "backend:start": "npm run start:prod -w apps/backend",
+    "ai:dev": "npm run start:dev -w services/ai",
+    "ai:build": "npm run build -w services/ai",
+    "dev": "concurrently \"npm run backend:dev\" \"npm run ai:dev\"",
+    "lint": "eslint . --ext .ts",
+    "format": "prettier --write \"**/*.ts\"",
+    "check-types": "tsc --noEmit -p apps/backend/tsconfig.json && tsc --noEmit -p services/ai/tsconfig.json && tsc --noEmit -p packages/shared/tsconfig.json"
+  },
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "packages/*"
+  ],
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "eslint": "^9.15.0",
+    "prettier": "^3.8.3",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@as-integrations/express5": "^1.1.2",
+    "@sentry/node": "^10.57.0"
+  }
+}

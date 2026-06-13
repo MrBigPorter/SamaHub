@@ -1,0 +1,299 @@
+// ─────────────────────────────────────────────────────────────
+// SamaHub — Prisma Schema (独立数据库, 字段规约与 JoyMini 一致)
+// 10 张表：User, UserSession, Conversation, ChatMessage,
+//          ChatMember, Friend, FriendRequest, ConversationPin,
+//          GroupJoinRequest, ChatMessageHide
+// ─────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Conversation Type ──────────────────────────────────────
+enum ConversationType {
+  GROUP
+  DIRECT
+  SUPPORT
+  BUSINESS
+}
+
+// ─── User ───────────────────────────────────────────────────
+model User {
+  id           String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  phone        String   @unique @map("phone") @db.VarChar(20)
+  phoneMd5     String   @map("phone_md5") @db.VarChar(32)
+  nickname     String   @map("nickname") @db.VarChar(100)
+  avatar       String?  @map("avatar") @db.VarChar(255)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+
+  // 状态: 1=active, 0=disabled
+  status       Int      @default(1) @map("status") @db.SmallInt
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
+
+  // Relations
+  sessions             UserSession[]
+  sentMessages         ChatMessage[]     @relation("Sender")
+  chatMembers          ChatMember[]
+  friends              Friend[]          @relation("UserFriends")
+  friendOf             Friend[]          @relation("FriendUsers")
+  sentRequests         FriendRequest[]   @relation("RequestSent")
+  receivedRequests     FriendRequest[]   @relation("RequestReceived")
+  conversationPins     ConversationPin[]
+  devices              UserDevice[]
+  applications         GroupJoinRequest[] @relation("UserApplications")
+  handledRequests      GroupJoinRequest[] @relation("UserHandledRequests")
+  hiddenMessages       ChatMessageHide[]
+  @@index([status], map: "idx_user_status")
+  @@index([phoneMd5], map: "idx_user_phone_md5")
+  @@index([createdAt], map: "idx_user_created_at")
+  @@map("users")
+}
+
+// ─── UserSession ────────────────────────────────────────────
+model UserSession {
+  id           String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  userId       String   @map("user_id") @db.VarChar(32)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  refreshToken String   @unique @map("refresh_token") @db.VarChar(255)
+  deviceInfo   String?  @map("device_info") @db.VarChar(255)
+  ip           String?  @map("ip_address") @db.VarChar(45)
+  expiresAt    DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@index([userId], map: "idx_session_user")
+  @@index([refreshToken], map: "idx_session_refresh_token")
+  @@map("user_sessions")
+}
+
+// ─── Conversation ───────────────────────────────────────────
+model Conversation {
+  id           String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  // 会话类型
+  type         ConversationType
+
+  // 业务钩子
+  businessId   String?  @unique @map("business_id") @db.VarChar(64)
+
+  // 会话元信息
+  name         String?  @map("name") @db.VarChar(100)
+  avatar       String?  @map("avatar") @db.VarChar(255)
+  ownerId      String?  @map("owner_id") @db.VarChar(32)
+
+  // 会话状态: 1=normal, 2=archived, 3=muted
+  status       Int      @default(1) @map("status") @db.SmallInt
+
+  // 群功能开关
+  isMuteAll        Boolean @default(false) @map("is_mute_all")
+  joinNeedApproval Boolean @default(false) @map("join_need_approval")
+  announcement     String? @map("announcement") @db.VarChar(2000)
+  announcementAt   DateTime? @map("announcement_at") @db.Timestamptz(3)
+
+  // 快照（列表页快速渲染）
+  lastMsgContent  String?   @map("last_msg_content")
+  lastMsgType     Int?      @default(0) @map("last_msg_type") @db.SmallInt
+  lastMsgTime     DateTime? @map("last_msg_time") @db.Timestamptz(3)
+  lastMsgSeqId    Int       @default(0) @map("last_msg_seq_id")
+  lastMsgSenderId String?   @map("last_msg_sender_id") @db.VarChar(32)
+
+  // Relations
+  messages     ChatMessage[]
+  members      ChatMember[]
+  pins         ConversationPin[]
+  joinRequests GroupJoinRequest[]
+
+  @@index([status], map: "idx_conversation_status")
+  @@map("conversations")
+}
+
+// ─── ChatMessage ────────────────────────────────────────────
+model ChatMessage {
+  id             String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversationId String   @map("conversation_id") @db.VarChar(32)
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+
+  // senderId nullable = 系统消息
+  senderId       String?  @map("sender_id") @db.VarChar(32)
+  sender         User?    @relation("Sender", fields: [senderId], references: [id])
+
+  // 消息类型: 0=Text, 1=Image, 2=Audio, 3=Video, 99=System
+  type           Int      @default(0) @map("type") @db.SmallInt
+  content        String   @map("content") @db.Text
+  meta           Json?    @map("meta") @db.JsonB
+
+  // 核心机制
+  seqId          Int      @map("seq_id")
+  clientTempId   String?  @unique @map("client_temp_id") @db.VarChar(64) // 前端生成 UUID, 去重/ACK
+
+  isRecalled     Boolean  @default(false) @map("is_recalled")
+
+  // Soft-delete: 用户隐藏的消息记录
+  hiddenByUsers  ChatMessageHide[]
+
+  @@index([conversationId, seqId], map: "idx_message_conv_seq")
+  @@index([conversationId, createdAt], map: "idx_message_conv_created")
+  @@index([senderId], map: "idx_message_sender")
+  @@map("chat_messages")
+}
+
+// ─── ChatMember ─────────────────────────────────────────────
+model ChatMember {
+  id             String       @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  conversationId String       @map("conversation_id") @db.VarChar(32)
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+
+  userId         String       @map("user_id") @db.VarChar(32)
+  user           User         @relation(fields: [userId], references: [id])
+
+  // 角色: OWNER, ADMIN, MEMBER
+  role           String       @default("MEMBER") @map("role") @db.VarChar(20)
+  // 禁言截止时间
+  mutedUntil     DateTime?    @map("muted_until") @db.Timestamptz(3)
+  // 邀请人
+  inviterId      String?      @map("inviter_id") @db.VarChar(32)
+
+  // 个性化设置
+  nickname       String?      @map("nickname") @db.VarChar(100)
+  isPinned       Boolean      @default(false) @map("is_pinned")
+  isMuted        Boolean      @default(false) @map("is_muted")
+
+  // 阅读进度
+  lastReadSeqId  Int          @default(0) @map("last_read_seq_id")
+  clearedSeqId   Int          @default(0) @map("cleared_seq_id")
+
+  @@unique([conversationId, userId], map: "uk_member_conv_user")
+  @@index([conversationId, role], map: "idx_member_conv_role")
+  @@map("chat_members")
+}
+
+// ─── Friend ─────────────────────────────────────────────────
+model Friend {
+  id        String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  userId    String   @map("user_id") @db.VarChar(32)
+  user      User     @relation("UserFriends", fields: [userId], references: [id])
+
+  friendId  String   @map("friend_id") @db.VarChar(32)
+  friend    User     @relation("FriendUsers", fields: [friendId], references: [id])
+
+  remark    String?  @map("remark") @db.VarChar(100) // 备注名
+  status    Int      @default(1) @map("status") @db.SmallInt // 1=friends, 2=blocked
+
+  @@unique([userId, friendId], map: "uk_friend_pair")
+  @@index([userId], map: "idx_friend_user")
+  @@map("friends")
+}
+
+// ─── FriendRequest ──────────────────────────────────────────
+model FriendRequest {
+  id        String   @id @default(cuid()) @map("request_id") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  fromUserId String   @map("from_user_id") @db.VarChar(32) // 申请人
+  toUserId   String   @map("to_user_id") @db.VarChar(32)   // 被申请人
+
+  reason     String?  @map("reason") @db.VarChar(200)      // 验证消息
+
+  // 状态: 0=pending, 1=accepted, 2=rejected
+  status     Int      @default(0) @map("status") @db.SmallInt
+
+  fromUser   User     @relation("RequestSent", fields: [fromUserId], references: [id])
+  toUser     User     @relation("RequestReceived", fields: [toUserId], references: [id])
+
+  @@unique([fromUserId, toUserId], map: "uk_friend_request_pair")
+  @@index([toUserId, status], map: "idx_friend_request_receiver")
+  @@map("friend_requests")
+}
+
+// ─── UserDevice (Push Token) ─────────────────────────────────
+model UserDevice {
+  id        String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  userId    String   @map("user_id") @db.VarChar(32)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Push token from Firebase / APNs
+  pushToken String   @map("push_token") @db.VarChar(512)
+  // Platform: ios, android, web
+  platform  String   @map("platform") @db.VarChar(20)
+
+  @@unique([userId, pushToken], map: "uk_device_push_token")
+  @@index([userId], map: "idx_device_user")
+  @@map("user_devices")
+}
+
+// ─── ConversationPin ────────────────────────────────────────
+model ConversationPin {
+  id             String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversationId String   @map("conversation_id") @db.VarChar(32)
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+
+  userId         String   @map("user_id") @db.VarChar(32)
+  user           User     @relation(fields: [userId], references: [id])
+
+  sortOrder      Int      @default(0) @map("sort_order")
+
+  @@unique([conversationId, userId], map: "uk_pin_conv_user")
+  @@map("conversation_pins")
+}
+
+// ─── GroupJoinRequest ──────────────────────────────────────
+model GroupJoinRequest {
+  id        String   @id @default(cuid()) @map("id") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // 关系
+  groupId     String       @map("group_id") @db.VarChar(32)
+  conversation Conversation @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  applicantId String       @map("applicant_id") @db.VarChar(32)
+  applicant   User         @relation("UserApplications", fields: [applicantId], references: [id])
+
+  handlerId   String?      @map("handler_id") @db.VarChar(32)
+  handler     User?        @relation("UserHandledRequests", fields: [handlerId], references: [id])
+
+  // 核心数据
+  reason      String?      @map("reason") @db.VarChar(200)
+  status      Int          @default(0) @map("status") @db.SmallInt // 0:Pending, 1:Accepted, 2:Rejected
+
+  @@index([groupId, status], map: "idx_join_request_group_status")
+  @@map("group_join_requests")
+}
+
+// ─── ChatMessageHide (Soft Delete) ─────────────────────────
+model ChatMessageHide {
+  id        String   @id @default(uuid()) @map("id")
+  userId    String   @map("user_id") @db.VarChar(32)
+  messageId String   @map("message_id") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, messageId], map: "uk_hide_user_message")
+  @@index([userId], map: "idx_hide_user")
+  @@map("chat_message_hides")
+}

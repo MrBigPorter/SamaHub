@@ -1,0 +1,67 @@
+# ============================================================
+# CI — Quality checks on push to main & PR to main
+# ============================================================
+# Steps: Install deps → Prisma generate → Build shared →
+#        TypeScript check → ESLint → Build backend + AI
+# ============================================================
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs on new commits (saves resources)
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1) Checkout repository
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2) Setup Node.js 20 with npm cache
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # 3) Install build tools for native modules (bcrypt, sharp, etc.)
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y python3 make g++ openssl
+
+      # 4) Install all dependencies (exact lockfile)
+      - name: Install dependencies
+        run: npm ci
+
+      # 5) Generate Prisma Client (required before type checking)
+      - name: Generate Prisma Client
+        run: npx prisma generate --schema=apps/backend/prisma/schema.prisma
+
+      # 6) Build internal packages (shared lib must be built for imports)
+      - name: Build shared package
+        run: npm run build --workspace=packages/shared
+
+      # 7) TypeScript type check (hard gate)
+      - name: TypeScript check
+        run: npm run check-types
+
+      # 8) ESLint (hard gate)
+      - name: ESLint
+        run: npm run lint
+
+      # 9) Build backend (verifies compilation)
+      - name: Build backend
+        run: npm run backend:build
+
+      # 10) Build AI service (verifies compilation)
+      - name: Build AI service
+        run: npm run ai:build

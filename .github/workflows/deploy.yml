@@ -1,0 +1,424 @@
+# ============================================================
+# Deploy — Build Docker images → Push to GHCR → SSH Deploy
+# ============================================================
+# 3 Jobs:
+#   quality — TypeScript check + lint + build (lightweight gate)
+#   build   — Docker Buildx → GHCR push (2 images)
+#   deploy  — SSH to VPS: pull images → migrate DB → restart →
+#             health check → auto-rollback on failure
+# ============================================================
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/backend/**"
+      - "services/ai/**"
+      - "packages/shared/**"
+      - "docker-compose.yml"
+      - "apps/backend/Dockerfile"
+      - "services/ai/Dockerfile"
+      - "apps/backend/docker/entrypoint.sh"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "🖥️ Runner"
+        type: choice
+        options: [ubuntu-latest, self-hosted]
+        default: ubuntu-latest
+
+concurrency:
+  group: deploy-samahub
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/samahub-backend
+  AI_IMAGE: ghcr.io/${{ github.repository_owner }}/samahub-ai
+
+jobs:
+  # =========================================
+  # Job 1: Quality Gate
+  # =========================================
+  quality:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y python3 make g++ openssl
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate --schema=apps/backend/prisma/schema.prisma
+
+      - name: Build shared package
+        run: npm run build --workspace=packages/shared
+
+      - name: TypeScript check
+        run: npm run check-types
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Build backend
+        run: npm run backend:build
+
+      - name: Build AI service
+        run: npm run ai:build
+
+  # =========================================
+  # Job 2: Build & Push Docker Images to GHCR
+  # =========================================
+  build:
+    needs: quality
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # ---- Build & Push Backend Image ----
+      - name: Docker meta (backend)
+        id: meta-backend
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.BACKEND_IMAGE }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest
+
+      - name: Build & Push Backend
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./apps/backend/Dockerfile
+          push: true
+          tags: ${{ steps.meta-backend.outputs.tags }}
+          labels: ${{ steps.meta-backend.outputs.labels }}
+          platforms: linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ---- Build & Push AI Image ----
+      - name: Docker meta (AI)
+        id: meta-ai
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.AI_IMAGE }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest
+
+      - name: Build & Push AI
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./services/ai/Dockerfile
+          push: true
+          tags: ${{ steps.meta-ai.outputs.tags }}
+          labels: ${{ steps.meta-ai.outputs.labels }}
+          platforms: linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # =========================================
+  # Job 3: SSH Deploy to VPS
+  # =========================================
+  deploy:
+    needs: build
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---- Preflight: Validate SSH connectivity ----
+      - name: Validate SSH connectivity preflight
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          set -euo pipefail
+
+          HOST="${SSH_HOST:-}"
+          PORT="${SSH_PORT:-22}"
+
+          if [ -z "$HOST" ]; then
+            echo "::error::SSH_HOST is empty. Set repository/environment secret SSH_HOST."
+            exit 1
+          fi
+
+          echo "Preflight: probing ${HOST}:${PORT} from runner..."
+
+          OK=0
+          for i in 1 2 3; do
+            if nc -zvw5 "$HOST" "$PORT"; then
+              OK=1
+              echo " SSH port reachable on attempt #$i"
+              break
+            fi
+            echo "Attempt #$i failed, retrying in 5s..."
+            sleep 5
+          done
+
+          if [ "$OK" -ne 1 ]; then
+            echo "::error::Runner cannot reach ${HOST}:${PORT}."
+            echo "::error::Check SSH_HOST/SSH_PORT secrets, VPS firewall/security group."
+            exit 1
+          fi
+
+      # ---- Sync docker-compose.yml and scripts to VPS ----
+      - name: Sync compose + entrypoint to VPS
+        id: scp_sync_1
+        continue-on-error: true
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT != '' && secrets.SSH_PORT || 22 }}
+          source: "docker-compose.yml,apps/backend/docker/entrypoint.sh"
+          target: /opt/samahub
+          overwrite: true
+          timeout: 120s
+          command_timeout: 15m
+          debug: true
+
+      - name: Sync compose + entrypoint (retry)
+        if: steps.scp_sync_1.outcome == 'failure'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT != '' && secrets.SSH_PORT || 22 }}
+          source: "docker-compose.yml,apps/backend/docker/entrypoint.sh"
+          target: /opt/samahub
+          overwrite: true
+          timeout: 120s
+          command_timeout: 15m
+          debug: true
+
+      # ---- Deploy via SSH ----
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          GHCR_TOKEN: ${{ secrets.VPS_GHCR_PAT }}
+          GHCR_USER: ${{ github.repository_owner }}
+          BACKEND_IMAGE_TAG: ${{ env.BACKEND_IMAGE }}:latest
+          AI_IMAGE_TAG: ${{ env.AI_IMAGE }}:latest
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT != '' && secrets.SSH_PORT || 22 }}
+          timeout: 120s
+          command_timeout: 30m
+          debug: true
+          envs: GHCR_TOKEN,GHCR_USER,BACKEND_IMAGE_TAG,AI_IMAGE_TAG
+          script: |
+            set -e
+            cd /opt/samahub
+
+            # ── Helper: retry with backoff ──
+            retry() {
+              local max="$1"
+              local delay="$2"
+              shift 2
+              local n=1
+              while true; do
+                if "$@"; then
+                  return 0
+                fi
+                if [ "$n" -ge "$max" ]; then
+                  echo "❌ Command failed after ${n} attempts: $*"
+                  return 1
+                fi
+                echo "⚠️ Attempt ${n} failed, retry in ${delay}s: $*"
+                n=$((n + 1))
+                sleep "$delay"
+              done
+            }
+
+            # 0. Ensure entrypoint script is executable
+            chmod +x apps/backend/docker/entrypoint.sh 2>/dev/null || true
+
+            # 1. Pre-check GitHub connectivity
+            echo "→ Preflight: checking GitHub connectivity..."
+            retry 4 5 curl -fsS --max-time 15 https://github.com >/dev/null
+
+            # 2. Login to GHCR
+            echo "→ Logging in to GHCR..."
+            retry 4 8 sh -c 'echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
+
+            # 3. Pull new images
+            echo "→ Pulling backend image: $BACKEND_IMAGE_TAG"
+            retry 4 10 docker pull "$BACKEND_IMAGE_TAG"
+
+            echo "→ Pulling AI image: $AI_IMAGE_TAG"
+            retry 4 10 docker pull "$AI_IMAGE_TAG"
+
+            # 4. Ensure PostgreSQL + Redis are up
+            echo "→ Ensuring PostgreSQL + Redis are ready..."
+            docker compose up -d postgres redis
+
+            echo "→ Waiting for PostgreSQL to be ready (max 60s)..."
+            for i in $(seq 1 30); do
+              if docker exec samahub-postgres pg_isready -U samahub -d samahub >/dev/null 2>&1; then
+                echo "  PostgreSQL ready (${i}s)"
+                break
+              fi
+              if [ "$i" -eq 30 ]; then
+                echo "❌ PostgreSQL startup timeout"
+                docker logs --tail=20 samahub-postgres
+                exit 1
+              fi
+              sleep 2
+            done
+
+            # 5. Run database migration (temporary container — won't affect running backend)
+            echo "→ Running Prisma migration..."
+            NETWORK=$(docker inspect samahub-postgres \
+              --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' 2>/dev/null \
+              | awk '{print $1}')
+            if [ -z "$NETWORK" ]; then
+              echo "❌ Cannot detect samahub-postgres network"
+              echo "   First-time deploy? Ensure postgres container is running."
+              exit 1
+            fi
+            docker run --rm \
+              --network "$NETWORK" \
+              --env-file deploy/.env.prod \
+              --entrypoint "" \
+              "$BACKEND_IMAGE_TAG" \
+              sh -c "npx prisma migrate deploy --schema=prisma/schema.prisma" \
+              || echo "⚠️ Migration may have failed — check logs and run manually if needed"
+            echo "  Migration command executed"
+
+            # 6. Save current image SHAs for rollback
+            PREV_BACKEND_SHA=$(docker inspect samahub-backend \
+              --format '{{.Image}}' 2>/dev/null || echo "")
+            PREV_AI_SHA=$(docker inspect samahub-ai \
+              --format '{{.Image}}' 2>/dev/null || echo "")
+
+            # 7. Restart backend with new image
+            echo "→ Restarting backend..."
+            docker compose up -d --no-build --force-recreate sama-backend
+
+            # 8. Restart AI service with new image
+            echo "→ Restarting AI service..."
+            docker compose up -d --no-build --force-recreate sama-ai
+
+            # 9. Health check: Backend (max 90s)
+            echo "→ Waiting for backend health check..."
+            BACKEND_HEALTHY=false
+            for i in $(seq 1 30); do
+              if docker exec samahub-backend wget -qO- http://localhost:4000/health >/dev/null 2>&1; then
+                echo "  Backend healthy (${i} attempts, ~$((i*3))s)"
+                BACKEND_HEALTHY=true
+                break
+              fi
+              sleep 3
+            done
+
+            # 10. Auto-rollback on backend failure
+            if [ "$BACKEND_HEALTHY" = false ]; then
+              echo "❌ Backend health check timeout! Rolling back..."
+              docker logs --tail=50 samahub-backend
+              if [ -n "$PREV_BACKEND_SHA" ]; then
+                echo "→ Rolling back backend to: ${BACKEND_IMAGE}@${PREV_BACKEND_SHA}"
+                BACKEND_IMAGE_TAG="${BACKEND_IMAGE}@${PREV_BACKEND_SHA}" docker compose up -d --no-build --force-recreate sama-backend
+                echo "⚠️ Backend rolled back to previous version"
+              fi
+              exit 1
+            fi
+
+            # 11. Tag backend image locally (for manual restarts)
+            echo "→ Tagging backend image locally..."
+            docker tag "$BACKEND_IMAGE_TAG" samahub-backend:latest
+
+            # 12. Health check: AI service (max 60s)
+            echo "→ Waiting for AI service health check..."
+            AI_HEALTHY=false
+            for i in $(seq 1 20); do
+              if docker exec samahub-ai wget -qO- http://localhost:5000/ >/dev/null 2>&1; then
+                echo "  AI service healthy (${i} attempts, ~$((i*3))s)"
+                AI_HEALTHY=true
+                break
+              fi
+              sleep 3
+            done
+
+            if [ "$AI_HEALTHY" = false ]; then
+              echo "⚠️ AI service health check timeout (non-fatal — backend still running)"
+              docker logs --tail=20 samahub-ai
+            fi
+
+            # 13. Clean up old images
+            docker image prune -f
+
+            # 14. Status report
+            echo ""
+            echo "━━━ SamaHub Deploy Status ━━━"
+            docker compose ps
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+      # =========================================
+      # External Verification
+      # =========================================
+      - name: Verify API externally (curl from runner)
+        id: verify
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          API_BASE: http://${{ secrets.SSH_HOST }}:4000
+        run: |
+          set -euo pipefail
+          echo "→ Verifying API health from GitHub runner (external check)..."
+          echo ""
+
+          HEALTH_URL="$API_BASE/health"
+          echo "  [1/1] GET $HEALTH_URL"
+          HEALTH_RESP=$(curl -sS --max-time 15 "$HEALTH_URL" 2>&1) || {
+            echo "  ❌ Health endpoint UNREACHABLE from runner!"
+            echo "  Response: $HEALTH_RESP"
+            exit 1
+          }
+          echo "  ✅ Health endpoint reachable: $(echo "$HEALTH_RESP" | head -c 200)"
+          echo ""
+          echo "✅ External verification PASSED — API is live"
+
+      - name: Fail deploy if verification failed
+        if: steps.verify.outcome == 'failure'
+        run: |
+          echo "::error::Post-deploy verification FAILED!"
+          echo "::error::The SSH deploy step may have reported success falsely."
+          echo "::error::VPS might be running old code (auto-rollback triggered)."
+          exit 1

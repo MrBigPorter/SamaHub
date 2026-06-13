@@ -1,0 +1,148 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: samahub-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: samahub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-samahub}
+      POSTGRES_DB: samahub
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U samahub -d samahub"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: samahub-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --requirepass ${REDIS_PASSWORD:-samahub}
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-samahub}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  sama-backend:
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile
+    container_name: samahub-backend
+    restart: unless-stopped
+    # 端口 4000 暴露给宿主机，供 JoyMini 共用 nginx 通过 host.docker.internal:4000 代理
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${PORT:-4000}
+      DATABASE_URL: postgresql://samahub:${POSTGRES_PASSWORD:-samahub}@postgres:5432/samahub?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD:-samahub}@redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
+      # File Storage — 存储模式: r2 | s3 | dual
+      STORAGE_MODE: ${STORAGE_MODE:-r2}
+      # Cloudflare R2（始终需要 — 至少作为灾备）
+      CF_R2_ACCOUNT_ID: ${CF_R2_ACCOUNT_ID:-}
+      CF_R2_ACCESS_KEY_ID: ${CF_R2_ACCESS_KEY_ID:-}
+      CF_R2_SECRET_ACCESS_KEY: ${CF_R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET_PUBLIC: ${R2_BUCKET_PUBLIC:-samahub-images}
+      R2_BUCKET_PRIVATE: ${R2_BUCKET_PRIVATE:-samahub-private}
+      CF_R2_PUBLIC_DOMAIN: ${CF_R2_PUBLIC_DOMAIN:-}
+      # AWS S3（s3 或 dual 模式时需要）
+      S3_REGION: ${S3_REGION:-ap-southeast-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_BUCKET_PUBLIC: ${S3_BUCKET_PUBLIC:-samahub-images-prod}
+      S3_BUCKET_PRIVATE: ${S3_BUCKET_PRIVATE:-samahub-private-prod}
+      S3_PUBLIC_DOMAIN: ${S3_PUBLIC_DOMAIN:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      # Backward compat aliases
+      S3_BUCKET: ${S3_BUCKET:-samahub-uploads}
+      S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:-samahub-public}
+      AI_SERVICE_URL: http://sama-ai:5000
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_PRIVATE_KEY: ${FCM_PRIVATE_KEY:-}
+      FCM_CLIENT_EMAIL: ${FCM_CLIENT_EMAIL:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+    volumes:
+      # Mount the actual .env file (not a symlink — Docker doesn't resolve symlinks
+      # for bind mounts, it passes them through to the container as-is, resulting in
+      # a broken symlink inside the container).
+      - ./apps/backend/.env:/app/.env:ro
+
+  # ── Nginx 反向代理（独立模式，默认不启动）──
+  # 在 VPS 上，SamaHub 使用 JoyMini 的共用 nginx（通过 host.docker.internal:4000 访问）。
+  # 此服务仅在需要独立运行 SamaHub（不使用 JoyMini nginx）时启用。
+  #
+  # 启用方式:
+  #   docker compose --profile standalone-nginx up -d
+  # 或取消下方注释，然后运行:
+  #   docker compose up -d
+  #
+  # sama-nginx:
+  #   image: nginx:alpine
+  #   container_name: samahub-nginx
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+  #     # SSL 证书（自签名，用于 Cloudflare Full 模式 SSL 终止）
+  #     # - ./nginx/certs:/etc/nginx/certs:ro
+  #   depends_on:
+  #     - sama-backend
+
+  sama-ai:
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
+    container_name: samahub-ai
+    restart: unless-stopped
+    # AI 服务仅内部访问（由 sama-backend 通过 http://sama-ai:5000 调用）
+    # 不需要暴露端口到宿主机
+    expose:
+      - "5000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      AI_PORT: ${AI_PORT:-5000}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-samahub}@redis:6379
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      CLAUDE_API_KEY: ${CLAUDE_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-20250514}
+      GLM_API_KEY: ${GLM_API_KEY:-}
+      GLM_MODEL: ${GLM_MODEL:-glm-4}
+    volumes:
+      # Mount the actual .env file (not a symlink — Docker doesn't resolve symlinks
+      # for bind mounts, it passes them through to the container as-is).
+      - ./apps/backend/.env:/app/.env:ro
+
+volumes:
+  pgdata:
+    driver: local
+  redisdata:
+    driver: local
