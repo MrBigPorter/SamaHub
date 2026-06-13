@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.dev
+.env.prod
+deploy/.env.dev
+deploy/.env.prod
+*.log
+.DS_Store
+coverage/
+prisma/generated/
+__generated__/
+backups/
+ plans/
